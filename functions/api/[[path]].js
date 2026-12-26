@@ -95,17 +95,17 @@ export async function onRequest({ request, env }) {
       if (!validMedia(mediaUrl)) return json({ ok: false, error: "A valid permanent media URL is required." }, 400);
       if (!["image", "video"].includes(mediaType)) return json({ ok: false, error: "Media type must be image or video." }, 400);
       const id = makeId();
-      const createdAt = Math.floor(Date.now() / 1000);
-      await db.prepare("INSERT INTO posts (id, user_id, media_url, media_type, caption, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(id, user.id, mediaUrl, mediaType, caption, createdAt).run();
-      return json({ ok: true, post: { id, userId: user.id, mediaUrl, mediaType, caption, createdAt } }, 201);
+      await db.prepare("INSERT INTO posts (id, user_id, media_url, media_type, caption) VALUES (?, ?, ?, ?, ?)")
+        .bind(id, user.id, mediaUrl, mediaType, caption).run();
+      const created = await db.prepare("SELECT created_at AS createdAt FROM posts WHERE id = ?").bind(id).first();
+      return json({ ok: true, post: { id, userId: user.id, mediaUrl, mediaType, caption, createdAt: created?.createdAt } }, 201);
     }
 
-    const likeMatch = path.match(/^posts\\/([a-f0-9-]+)\\/like$/i);
+    const likeParts = path.split("/");\n    const likeMatch = likeParts.length === 3 && likeParts[0] === "posts" && likeParts[2] === "like" && /^[a-zA-Z0-9-]{1,64}$/.test(likeParts[1]) ? likeParts[1] : null;
     if (likeMatch && method === "POST") {
       const user = await currentUser(request, db);
       if (!user) return json({ ok: false, error: "Sign in to like posts." }, 401);
-      const post = await db.prepare("SELECT id FROM posts WHERE id = ?").bind(likeMatch[1]).first();
+      const post = await db.prepare("SELECT id FROM posts WHERE id = ?").bind(likeMatch).first();
       if (!post) return json({ ok: false, error: "Post not found." }, 404);
       const existing = await db.prepare("SELECT post_id FROM likes WHERE post_id = ? AND user_id = ?").bind(post.id, user.id).first();
       if (existing) await db.prepare("DELETE FROM likes WHERE post_id = ? AND user_id = ?").bind(post.id, user.id).run();
@@ -114,14 +114,14 @@ export async function onRequest({ request, env }) {
       return json({ ok: true, liked: !existing, likesCount: count?.count || 0 });
     }
 
-    const commentMatch = path.match(/^posts\\/([a-f0-9-]+)\\/comments$/i);
+    const commentParts = path.split("/");\n    const commentMatch = commentParts.length === 3 && commentParts[0] === "posts" && commentParts[2] === "comments" && /^[a-zA-Z0-9-]{1,64}$/.test(commentParts[1]) ? commentParts[1] : null;
     if (commentMatch && method === "GET") {
       const rows = await db.prepare(`
         SELECT c.id, c.body AS text, c.created_at AS createdAt,
                u.username, u.display_name AS displayName, u.avatar_url AS avatarUrl
         FROM comments c JOIN users u ON u.id = c.user_id
         WHERE c.post_id = ? ORDER BY c.created_at ASC LIMIT 100
-      `).bind(commentMatch[1]).all();
+      `).bind(commentMatch).all();
       return json({ ok: true, comments: rows.results || [] });
     }
     if (commentMatch && method === "POST") {
@@ -132,17 +132,18 @@ export async function onRequest({ request, env }) {
       if (!comment) return json({ ok: false, error: "Write a comment first." }, 400);
       const post = await db.prepare("SELECT id FROM posts WHERE id = ?").bind(commentMatch[1]).first();
       if (!post) return json({ ok: false, error: "Post not found." }, 404);
-      const id = makeId(), createdAt = Math.floor(Date.now() / 1000);
-      await db.prepare("INSERT INTO comments (id, post_id, user_id, body, created_at) VALUES (?, ?, ?, ?, ?)")
-        .bind(id, post.id, user.id, comment, createdAt).run();
-      return json({ ok: true, comment: { id, text: comment, username: user.username, displayName: user.displayName, createdAt } }, 201);
+      const id = makeId();
+      await db.prepare("INSERT INTO comments (id, post_id, user_id, body) VALUES (?, ?, ?, ?)")
+        .bind(id, post.id, user.id, comment).run();
+      const created = await db.prepare("SELECT created_at AS createdAt FROM comments WHERE id = ?").bind(id).first();
+      return json({ ok: true, comment: { id, text: comment, username: user.username, displayName: user.displayName, createdAt: created?.createdAt } }, 201);
     }
 
-    const followMatch = path.match(/^users\\/([a-f0-9-]+)\\/follow$/i);
+    const followParts = path.split("/");\n    const followMatch = followParts.length === 3 && followParts[0] === "users" && followParts[2] === "follow" && /^[a-zA-Z0-9-]{1,64}$/.test(followParts[1]) ? followParts[1] : null;
     if (followMatch && method === "POST") {
       const user = await currentUser(request, db);
       if (!user) return json({ ok: false, error: "Sign in to follow creators." }, 401);
-      if (followMatch[1] === user.id) return json({ ok: false, error: "You cannot follow yourself." }, 400);
+      if (followMatch === user.id) return json({ ok: false, error: "You cannot follow yourself." }, 400);
       const target = await db.prepare("SELECT id FROM users WHERE id = ?").bind(followMatch[1]).first();
       if (!target) return json({ ok: false, error: "Creator not found." }, 404);
       const existing = await db.prepare("SELECT follower_id FROM follows WHERE follower_id = ? AND following_id = ?")
